@@ -1,0 +1,9 @@
+services:
+  mapreduce:
+    build: .
+    user: "${LOCAL_UID:-1000}:${LOCAL_GID:-1000}"
+    environment:
+      GOCACHE: /tmp/go-build
+      GOPATH: /tmp/go
+    volumes:
+      - ./6.5840:/lab/6.5840
