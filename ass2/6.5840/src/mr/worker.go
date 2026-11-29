@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"io"
 	"log"
 	"net/rpc"
 	"os"
+	"sort"
 	"time"
 )
 
@@ -99,7 +101,44 @@ func doMap(mapf func(string, string) []KeyValue, t GetTaskReply) {
 
 // doReduce merges bucket t.ID from all map tasks into mr-out-<ID>.
 func doReduce(reducef func(string, []string) string, t GetTaskReply) {
-	// TODO
+	var kva []KeyValue
+	for m := 0; m < t.NMap; m++ {
+		f, err := os.Open(fmt.Sprintf("mr-%d-%d", m, t.ID))
+		if err != nil {
+			log.Fatalf("cannot open intermediate file: %v", err)
+		}
+		dec := json.NewDecoder(f)
+		for {
+			var kv KeyValue
+			if err := dec.Decode(&kv); err == io.EOF {
+				break
+			} else if err != nil {
+				log.Fatalf("cannot decode: %v", err)
+			}
+			kva = append(kva, kv)
+		}
+		f.Close()
+	}
+
+	sort.Slice(kva, func(i, j int) bool { return kva[i].Key < kva[j].Key })
+
+	out, err := os.CreateTemp(".", "mr-out-tmp-")
+	if err != nil {
+		log.Fatalf("cannot create temp file: %v", err)
+	}
+
+	for i := 0; i < len(kva); {
+		j := i
+		var values []string
+		for ; j < len(kva) && kva[j].Key == kva[i].Key; j++ {
+			values = append(values, kva[j].Value)
+		}
+		fmt.Fprintf(out, "%v %v\n", kva[i].Key, reducef(kva[i].Key, values))
+		i = j
+	}
+
+	out.Close()
+	os.Rename(out.Name(), fmt.Sprintf("mr-out-%d", t.ID))
 }
 
 // example function to show how to make an RPC call to the coordinator.
