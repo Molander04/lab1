@@ -1,9 +1,13 @@
 package mr
 
 import (
+	"encoding/json"
 	"fmt"
 	"hash/fnv"
+	"log"
 	"net/rpc"
+	"os"
+	"time"
 )
 
 // Map functions return a slice of KeyValue.
@@ -24,13 +28,73 @@ func ihash(key string) int {
 func Worker(mapf func(string, string) []KeyValue,
 	reducef func(string, []string) string) {
 
-	// Your worker implementation here.
+	for {
+		task, ok := getTask()
+		if !ok {
+			return
+		}
 
+		switch task.Type {
+		case MapTask:
+			doMap(mapf, task)
+			reportTask(task.Type, task.ID)
+		case ReduceTask:
+			doReduce(reducef, task)
+			reportTask(task.Type, task.ID)
+		case WaitTask:
+			time.Sleep(time.Second)
+		case ExitTask:
+			return
+		}
+	}
+}
+
+// getTask asks coordinator for work.
+func getTask() (GetTaskReply, bool) {
+	args := GetTaskArgs{}
+	reply := GetTaskReply{}
+	ok := call("Coordinator.GetTask", &args, &reply)
+	return reply, ok
+}
+
+// reportTask tells coordinator a task is finished.
+func reportTask(t TaskType, id int) {
+	args := ReportTaskArgs{Type: t, ID: id}
+	reply := ReportTaskReply{}
+	call("Coordinator.ReportTask", &args, &reply)
 }
 
 // doMap writes nReduce intermediate files mr-<map>-<reduce>.
+// TODO
 func doMap(mapf func(string, string) []KeyValue, t GetTaskReply) {
-	// TODO
+	// 1. read the book
+	content, err := os.ReadFile(t.File)
+	if err != nil {
+		log.Fatalf("cannot read %v", t.File)
+	}
+
+	kva := mapf(t.File, string(content))
+
+	buckets := make([][]KeyValue, t.NReduce)
+	for _, kv := range kva {
+		r := ihash(kv.Key) % t.NReduce
+		buckets[r] = append(buckets[r], kv)
+	}
+
+	for r, bucket := range buckets {
+		tmp, err := os.CreateTemp(".", "mr-tmp-")
+		if err != nil {
+			log.Fatalf("cannot create temp file")
+		}
+		enc := json.NewEncoder(tmp)
+		for _, kv := range bucket {
+			if err := enc.Encode(&kv); err != nil {
+				log.Fatalf("cannot write json")
+			}
+		}
+		tmp.Close()
+		os.Rename(tmp.Name(), fmt.Sprintf("mr-%d-%d", t.ID, r))
+	}
 }
 
 // doReduce merges bucket t.ID from all map tasks into mr-out-<ID>.
