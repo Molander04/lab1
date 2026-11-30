@@ -1,67 +1,63 @@
-// Package mradvanced defines the distributed MapReduce scaffold. The basic mr
-// package remains independent; both use mr.KeyValue and the existing plugins.
 package mradvanced
 
-import "time"
+//
+// RPC definitions.
+//
+// remember to capitalize all names.
+//
 
-type TaskKind string
-
-const (
-	Map    TaskKind = "map"
-	Reduce TaskKind = "reduce"
-	Wait   TaskKind = "wait"
-	Exit   TaskKind = "exit"
+import (
+	"os"
+	"strconv"
 )
 
-// AttemptID must be unique across retries, speculation, and coordinator restarts.
-type AttemptID string
+//
+// example to show how to declare the arguments
+// and reply for an RPC.
+//
 
-type MapOutput struct {
-	MapID    int
-	Attempt  AttemptID
-	WorkerID string
-	Address  string // worker RPC address reachable by other workers
+type ExampleArgs struct {
+	X int
 }
 
-type RequestTaskArgs struct{ WorkerID, Address string }
-type TaskReply struct {
-	Kind    TaskKind
-	ID      int
-	Attempt AttemptID
-	Input   string
-	NReduce int
-	// Immutable snapshot of winning map attempts for this reduce generation.
-	MapOutputs []MapOutput
-	Generation uint64
+type ExampleReply struct {
+	Y int
 }
-type ProgressArgs struct {
-	WorkerID string
-	Kind     TaskKind
-	ID       int
-	Attempt  AttemptID
-	// Fraction is in [0,1]; progress should be monotonic within an attempt.
-	Fraction float64
-}
-type ReportArgs struct {
-	WorkerID, Address string
-	Kind              TaskKind
-	ID                int
-	Attempt           AttemptID
-	Generation        uint64
-	// Reduce output bytes must be committed on the coordinator before success.
-	Output []byte
-}
-type ReportReply struct{ Accepted bool }
-type FetchArgs struct {
-	MapID, ReduceID int
-	Attempt         AttemptID
-}
-type FetchReply struct{ Data []byte }
-type FetchFailureArgs struct {
-	MapID    int
-	Attempt  AttemptID
-	WorkerID string
-}
-type Empty struct{}
 
-const TaskTimeout = 10 * time.Second
+// TaskType tells a worker what to do with a reply.
+type TaskType int
+
+const (
+	MapTask    TaskType = iota // run map on File
+	ReduceTask                 // run reduce on bucket ID
+	WaitTask                   // nothing available yet; ask again later
+	ExitTask                   // job finished; worker should exit
+)
+
+type GetTaskArgs struct{}
+
+type GetTaskReply struct {
+	Type    TaskType
+	ID      int    // map task number or reduce bucket number
+	File    string // input file (map only)
+	NMap    int    // number of map tasks
+	NReduce int    // number of reduce tasks
+}
+
+type ReportTaskArgs struct {
+	Type TaskType
+	ID   int
+}
+
+type ReportTaskReply struct{}
+
+// Cook up a unique-ish UNIX-domain socket name
+// in /var/tmp, for the coordinator.
+// Can't use the current directory since
+// Athena AFS doesn't support UNIX-domain sockets.
+func coordinatorSock() string {
+	s := "/var/tmp/5840-mr-"
+	s += strconv.Itoa(os.Getuid())
+	return s
+}
+
