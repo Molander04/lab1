@@ -17,3 +17,5 @@ head mr-out-0
 ```
 
 Once you've implemented the coordinator and worker, run the supplied suite with `bash test-mr.sh`. For the basic lab, run the coordinator and workers in the same container so they share its Unix socket.
+
+For the separate distributed scaffold and its limitations, see [ADVANCED.md](ADVANCED.md).

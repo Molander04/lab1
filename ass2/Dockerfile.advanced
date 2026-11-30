@@ -1,0 +1,12 @@
+FROM golang:1.26-bookworm AS build
+ENV CGO_ENABLED=1
+WORKDIR /src
+COPY 6.5840/src/ ./
+RUN go build -o /out/coordinator ./advanced/coordinator && \
+    go build -o /out/worker ./advanced/worker && \
+    go build -buildmode=plugin -o /out/wc.so ./mrapps/wc.go
+
+FROM golang:1.26-bookworm
+COPY --from=build /out/ /app/
+COPY 6.5840/src/main/pg-*.txt /inputs/
+WORKDIR /work
