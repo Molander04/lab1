@@ -43,7 +43,15 @@ func main() {
 	if !ok {
 		log.Fatal("invalid Reduce signature")
 	}
-	w := &mradvanced.Worker{ID: id, Address: *address, Coordinator: *coordinator, WorkDir: *work, Mapf: mapf, Reducef: reducef}
-	go func() { log.Fatal(mradvanced.Serve(*listen, "Worker", w)) }()
-	log.Fatal(w.Run())
+	for key, value := range map[string]string{
+		"MR_COORDINATOR_ADDR": *coordinator,
+		"MR_WORKER_LISTEN":    *listen,
+		"MR_WORKER_ADDRESS":   *address,
+		"MR_WORKER_DIR":       *work,
+	} {
+		if err := os.Setenv(key, value); err != nil {
+			log.Fatal(err)
+		}
+	}
+	mradvanced.Worker(mapf, reducef)
 }

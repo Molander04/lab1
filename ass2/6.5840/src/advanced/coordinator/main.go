@@ -4,6 +4,9 @@ import (
 	"6.5840/mradvanced"
 	"flag"
 	"log"
+	"os"
+	"path/filepath"
+	"time"
 )
 
 func main() {
@@ -15,7 +18,40 @@ func main() {
 	if flag.NArg() == 0 || *nReduce < 1 {
 		log.Fatal("provide input files and a positive reduce count")
 	}
-	c := &mradvanced.Coordinator{StateDir: *state, OutputDir: *output, Inputs: flag.Args(), NReduce: *nReduce}
-	log.Printf("advanced coordinator scaffold listening on %s; scheduling is not implemented", *listen)
-	log.Fatal(mradvanced.Serve(*listen, "Coordinator", c))
+	stateDir, err := filepath.Abs(*state)
+	if err != nil {
+		log.Fatal(err)
+	}
+	outputDir, err := filepath.Abs(*output)
+	if err != nil {
+		log.Fatal(err)
+	}
+	if err := os.MkdirAll(stateDir, 0755); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.MkdirAll(outputDir, 0755); err != nil {
+		log.Fatal(err)
+	}
+	inputs := make([]string, flag.NArg())
+	for i, input := range flag.Args() {
+		inputs[i], err = filepath.Abs(input)
+		if err != nil {
+			log.Fatal(err)
+		}
+	}
+	if err := os.Setenv("MR_COORDINATOR_LISTEN", *listen); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.Setenv("MR_OUTPUT_DIR", outputDir); err != nil {
+		log.Fatal(err)
+	}
+	if err := os.Chdir(stateDir); err != nil {
+		log.Fatal(err)
+	}
+
+	c := mradvanced.MakeCoordinator(inputs, *nReduce)
+	for !c.Done() {
+		time.Sleep(time.Second)
+	}
+	time.Sleep(time.Second)
 }
