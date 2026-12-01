@@ -24,6 +24,7 @@ const (
 type attempt struct {
 	ID                  uint64
 	WorkerID, RequestID string
+	Address             string
 }
 
 type task struct {
@@ -76,8 +77,8 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 	reply.Type = WaitTask
 	reply.NMap = len(c.files)
 	reply.NReduce = c.nReduce
-	if args.WorkerID == "" || args.RequestID == "" {
-		return fmt.Errorf("worker and request IDs are required")
+	if args.WorkerID == "" || args.RequestID == "" || args.Address == "" {
+		return fmt.Errorf("worker ID, request ID, and address are required")
 	}
 	for phase, tasks := range [][]task{c.mapTasks, c.reduceTasks} {
 		for i, t := range tasks {
@@ -87,7 +88,11 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 					reply.ID = i
 					reply.AttemptID = a.ID
 					if reply.Type == MapTask {
-						reply.File = c.files[i]
+						if err := c.setMapInput(reply, i); err != nil {
+							return err
+						}
+					} else if reply.Type == ReduceTask {
+						reply.MapOutputs = c.mapOutputs()
 					}
 					return nil
 				}
@@ -116,7 +121,9 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 		return nil
 	}
 	c.nextAttempt++
-	tasks[id].attempts = append(append([]attempt(nil), tasks[id].attempts...), attempt{c.nextAttempt, args.WorkerID, args.RequestID})
+	tasks[id].attempts = append(append([]attempt(nil), tasks[id].attempts...), attempt{
+		ID: c.nextAttempt, WorkerID: args.WorkerID, RequestID: args.RequestID, Address: args.Address,
+	})
 	if err := c.saveState(); err != nil {
 		copy(tasks, before)
 		c.nextAttempt--
@@ -126,9 +133,36 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 	reply.ID = id
 	reply.AttemptID = c.nextAttempt
 	if reply.Type == MapTask {
-		reply.File = c.files[id]
+		if err := c.setMapInput(reply, id); err != nil {
+			return err
+		}
+	} else if reply.Type == ReduceTask {
+		reply.MapOutputs = c.mapOutputs()
 	}
 	return nil
+}
+
+func (c *Coordinator) setMapInput(reply *GetTaskReply, id int) error {
+	reply.File = c.files[id]
+	input, err := os.ReadFile(c.files[id])
+	if err != nil {
+		return fmt.Errorf("read map input %q: %w", c.files[id], err)
+	}
+	reply.Input = input
+	return nil
+}
+
+func (c *Coordinator) mapOutputs() []MapOutput {
+	outputs := make([]MapOutput, 0, len(c.mapTasks))
+	for id, t := range c.mapTasks {
+		for _, a := range t.attempts {
+			if a.ID == t.winner {
+				outputs = append(outputs, MapOutput{MapID: id, AttemptID: a.ID, Address: a.Address})
+				break
+			}
+		}
+	}
+	return outputs
 }
 
 // ReportTask marks a task completed.
@@ -197,10 +231,7 @@ func (c *Coordinator) Example(args *ExampleArgs, reply *ExampleReply) error {
 func (c *Coordinator) server() {
 	rpc.Register(c)
 	rpc.HandleHTTP()
-	//l, e := net.Listen("tcp", ":1234")
-	sockname := coordinatorSock()
-	os.Remove(sockname)
-	l, e := net.Listen("unix", sockname)
+	l, e := net.Listen("tcp", coordinatorListenAddress())
 	if e != nil {
 		log.Fatal("listen error:", e)
 	}

@@ -8,7 +8,6 @@ package mradvanced
 
 import (
 	"os"
-	"strconv"
 )
 
 //
@@ -37,15 +36,24 @@ const (
 type GetTaskArgs struct {
 	WorkerID  string
 	RequestID string
+	Address   string
 }
 
 type GetTaskReply struct {
-	Type      TaskType
+	Type       TaskType
+	AttemptID  uint64
+	ID         int    // map task number or reduce bucket number
+	File       string // input file (map only)
+	Input      []byte // input contents for workers without a shared filesystem
+	NMap       int    // number of map tasks
+	NReduce    int    // number of reduce tasks
+	MapOutputs []MapOutput
+}
+
+type MapOutput struct {
+	MapID     int
 	AttemptID uint64
-	ID        int    // map task number or reduce bucket number
-	File      string // input file (map only)
-	NMap      int    // number of map tasks
-	NReduce   int    // number of reduce tasks
+	Address   string
 }
 
 type ReportTaskArgs struct {
@@ -57,12 +65,16 @@ type ReportTaskArgs struct {
 
 type ReportTaskReply struct{}
 
-// Cook up a unique-ish UNIX-domain socket name
-// in /var/tmp, for the coordinator.
-// Can't use the current directory since
-// Athena AFS doesn't support UNIX-domain sockets.
-func coordinatorSock() string {
-	s := "/var/tmp/5840-mr-"
-	s += strconv.Itoa(os.Getuid())
-	return s
+func coordinatorAddress() string {
+	if address := os.Getenv("MR_COORDINATOR_ADDR"); address != "" {
+		return address
+	}
+	return "127.0.0.1:1234"
+}
+
+func coordinatorListenAddress() string {
+	if address := os.Getenv("MR_COORDINATOR_LISTEN"); address != "" {
+		return address
+	}
+	return ":1234"
 }
