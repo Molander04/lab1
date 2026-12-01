@@ -1,7 +1,6 @@
 package mradvanced
 
 import (
-	"6.5840/mr"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -11,6 +10,8 @@ import (
 	"os"
 	"sort"
 	"time"
+
+	"6.5840/mr"
 )
 
 // Map functions return a slice of KeyValue.
@@ -36,10 +37,14 @@ func Worker(mapf func(string, string) []KeyValue,
 
 		switch task.Type {
 		case MapTask:
+			stop := startProgress(task.Type, task.ID) // 2.3
 			doMap(mapf, task)
+			stop() // 2.3
 			reportTask(task.Type, task.ID)
 		case ReduceTask:
+			stop := startProgress(task.Type, task.ID) // 2.3
 			doReduce(reducef, task)
+			stop() // 2.3
 			reportTask(task.Type, task.ID)
 		case WaitTask:
 			time.Sleep(time.Second)
@@ -72,15 +77,14 @@ func doMap(mapf func(string, string) []KeyValue, t GetTaskReply) {
 	if err != nil {
 		log.Fatalf("cannot read %v", t.File)
 	}
-
 	kva := mapf(t.File, string(content))
-
+	setProgress(0.5) // 2.3
+	slowIfAsked()    // 2.3: test only, slows this worker when MR_SLOW is set
 	buckets := make([][]KeyValue, t.NReduce)
 	for _, kv := range kva {
 		r := ihash(kv.Key) % t.NReduce
 		buckets[r] = append(buckets[r], kv)
 	}
-
 	for r, bucket := range buckets {
 		tmp, err := os.CreateTemp(".", "mr-tmp-")
 		if err != nil {
@@ -94,6 +98,7 @@ func doMap(mapf func(string, string) []KeyValue, t GetTaskReply) {
 		}
 		tmp.Close()
 		os.Rename(tmp.Name(), fmt.Sprintf("mr-%d-%d", t.ID, r))
+		setProgress(0.5 + 0.5*float64(r+1)/float64(t.NReduce)) // 2.3
 	}
 }
 
@@ -117,14 +122,11 @@ func doReduce(reducef func(string, []string) string, t GetTaskReply) {
 		}
 		f.Close()
 	}
-
 	sort.Slice(kva, func(i, j int) bool { return kva[i].Key < kva[j].Key })
-
 	out, err := os.CreateTemp(".", "mr-out-tmp-")
 	if err != nil {
 		log.Fatalf("cannot create temp file: %v", err)
 	}
-
 	for i := 0; i < len(kva); {
 		j := i
 		var values []string
@@ -134,7 +136,6 @@ func doReduce(reducef func(string, []string) string, t GetTaskReply) {
 		fmt.Fprintf(out, "%v %v\n", kva[i].Key, reducef(kva[i].Key, values))
 		i = j
 	}
-
 	out.Close()
 	os.Rename(out.Name(), fmt.Sprintf("mr-out-%d", t.ID))
 }
@@ -177,7 +178,5 @@ func call(rpcname string, args interface{}, reply interface{}) bool {
 		return false
 	}
 	defer c.Close()
-
 	return c.Call(rpcname, args, reply) == nil
 }
-

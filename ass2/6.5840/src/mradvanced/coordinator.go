@@ -21,8 +21,10 @@ const (
 )
 
 type task struct {
-	state   taskState
-	started time.Time
+	state    taskState
+	started  time.Time
+	progress float64 // 2.3: latest reported progress (0.0-1.0)
+	copied   bool    // 2.3: a speculative copy handed out
 }
 
 type Coordinator struct {
@@ -68,6 +70,14 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 			reply.ID = id
 			reply.File = c.files[id]
 		}
+		// 2.3: nothing new to hand out, so maybe copy a slow map task
+		if reply.Type == WaitTask {
+			if id := pickSpeculative(c.mapTasks, time.Now()); id >= 0 {
+				reply.Type = MapTask
+				reply.ID = id
+				reply.File = c.files[id]
+			}
+		}
 		return nil
 	}
 
@@ -75,6 +85,13 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 		if id := pick(c.reduceTasks); id >= 0 {
 			reply.Type = ReduceTask
 			reply.ID = id
+		}
+		// 2.3: nothing new to hand out, so maybe copy a slow reduce task
+		if reply.Type == WaitTask {
+			if id := pickSpeculative(c.reduceTasks, time.Now()); id >= 0 {
+				reply.Type = ReduceTask
+				reply.ID = id
+			}
 		}
 		return nil
 	}
@@ -158,4 +175,3 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 	c.server()
 	return &c
 }
-
