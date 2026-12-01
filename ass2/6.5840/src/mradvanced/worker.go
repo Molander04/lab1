@@ -1,11 +1,16 @@
 package mradvanced
 
 import (
+	"bufio"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
 	"io"
 	"log"
+	"net"
+	"net/http"
 	"net/rpc"
 	"os"
 	"sort"
@@ -29,23 +34,21 @@ func ihash(key string) int {
 func Worker(mapf func(string, string) []KeyValue,
 	reducef func(string, []string) string) {
 
+	workerID := newID()
 	for {
-		task, ok := getTask()
-		if !ok {
-			return
-		}
+		task := getTask(workerID)
 
 		switch task.Type {
 		case MapTask:
 			stop := startProgress(task.Type, task.ID) // 2.3
 			doMap(mapf, task)
 			stop() // 2.3
-			reportTask(task.Type, task.ID)
+			reportTask(workerID, task)
 		case ReduceTask:
 			stop := startProgress(task.Type, task.ID) // 2.3
 			doReduce(reducef, task)
 			stop() // 2.3
-			reportTask(task.Type, task.ID)
+			reportTask(workerID, task)
 		case WaitTask:
 			time.Sleep(time.Second)
 		case ExitTask:
@@ -54,19 +57,35 @@ func Worker(mapf func(string, string) []KeyValue,
 	}
 }
 
-// getTask asks coordinator for work.
-func getTask() (GetTaskReply, bool) {
-	args := GetTaskArgs{}
-	reply := GetTaskReply{}
-	ok := call("Coordinator.GetTask", &args, &reply)
-	return reply, ok
+// A process identity and per-request token survive all retries of an RPC.
+func newID() string {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		log.Fatalf("generate worker ID: %v", err)
+	}
+	return hex.EncodeToString(b[:])
 }
 
-// reportTask tells coordinator a task is finished.
-func reportTask(t TaskType, id int) {
-	args := ReportTaskArgs{Type: t, ID: id}
-	reply := ReportTaskReply{}
-	call("Coordinator.ReportTask", &args, &reply)
+func getTask(workerID string) GetTaskReply {
+	args := GetTaskArgs{WorkerID: workerID, RequestID: newID()}
+	for {
+		var reply GetTaskReply
+		if callWithRetry("Coordinator.GetTask", &args, &reply) {
+			return reply
+		}
+		time.Sleep(time.Second)
+	}
+}
+
+func reportTask(workerID string, task GetTaskReply) {
+	args := ReportTaskArgs{Type: task.Type, ID: task.ID, WorkerID: workerID, AttemptID: task.AttemptID}
+	for {
+		var reply ReportTaskReply
+		if callWithRetry("Coordinator.ReportTask", &args, &reply) {
+			return
+		}
+		time.Sleep(time.Second)
+	}
 }
 
 // doMap writes nReduce intermediate files mr-<map>-<reduce>.
@@ -171,12 +190,22 @@ func CallExample() {
 // usually returns true.
 // returns false if something goes wrong or the coordinator has exited.
 func call(rpcname string, args interface{}, reply interface{}) bool {
-	// c, err := rpc.DialHTTP("tcp", "127.0.0.1"+":1234")
-	sockname := coordinatorSock()
-	c, err := rpc.DialHTTP("unix", sockname)
+	conn, err := net.DialTimeout("unix", coordinatorSock(), time.Second)
 	if err != nil {
 		return false
 	}
-	defer c.Close()
-	return c.Call(rpcname, args, reply) == nil
+	defer conn.Close()
+	if err = conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		return false
+	}
+	if _, err = io.WriteString(conn, "CONNECT "+rpc.DefaultRPCPath+" HTTP/1.0\n\n"); err != nil {
+		return false
+	}
+	resp, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: "CONNECT"})
+	if err != nil || resp.Status != "200 Connected to Go RPC" {
+		return false
+	}
+	client := rpc.NewClient(conn)
+	defer client.Close()
+	return client.Call(rpcname, args, reply) == nil
 }

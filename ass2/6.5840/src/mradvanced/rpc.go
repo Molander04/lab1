@@ -34,19 +34,25 @@ const (
 	ExitTask                   // job finished; worker should exit
 )
 
-type GetTaskArgs struct{}
+type GetTaskArgs struct {
+	WorkerID  string
+	RequestID string
+}
 
 type GetTaskReply struct {
-	Type    TaskType
-	ID      int    // map task number or reduce bucket number
-	File    string // input file (map only)
-	NMap    int    // number of map tasks
-	NReduce int    // number of reduce tasks
+	Type      TaskType
+	AttemptID uint64
+	ID        int    // map task number or reduce bucket number
+	File      string // input file (map only)
+	NMap      int    // number of map tasks
+	NReduce   int    // number of reduce tasks
 }
 
 type ReportTaskArgs struct {
-	Type TaskType
-	ID   int
+	WorkerID  string
+	AttemptID uint64
+	Type      TaskType
+	ID        int
 }
 
 type ReportTaskReply struct{}
@@ -60,4 +66,3 @@ func coordinatorSock() string {
 	s += strconv.Itoa(os.Getuid())
 	return s
 }
-

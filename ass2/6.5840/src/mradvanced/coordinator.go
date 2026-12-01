@@ -1,6 +1,7 @@
 package mradvanced
 
 import (
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -20,7 +21,14 @@ const (
 	completed
 )
 
+type attempt struct {
+	ID                  uint64
+	WorkerID, RequestID string
+}
+
 type task struct {
+	attempts []attempt
+	winner   uint64
 	state    taskState
 	started  time.Time
 	progress float64 // 2.3: latest reported progress (0.0-1.0)
@@ -35,6 +43,8 @@ type Coordinator struct {
 	reduceTasks []task
 	mapsDone    int
 	reducesDone int
+	nextAttempt uint64
+	persistErr  error
 }
 
 // available reports whether t can be handed to a worker.
@@ -55,48 +65,69 @@ func pick(tasks []task) int {
 	return -1
 }
 
-// GetTask hands the worker a map, reduce, wait or exit task.
+// GetTask persists assignments before returning them. A repeated request
+// returns its original assignment after a lost response or coordinator restart.
 func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-
+	if c.persistErr != nil {
+		return c.persistErr
+	}
 	reply.Type = WaitTask
 	reply.NMap = len(c.files)
 	reply.NReduce = c.nReduce
-
+	if args.WorkerID == "" || args.RequestID == "" {
+		return fmt.Errorf("worker and request IDs are required")
+	}
+	for phase, tasks := range [][]task{c.mapTasks, c.reduceTasks} {
+		for i, t := range tasks {
+			for _, a := range t.attempts {
+				if a.WorkerID == args.WorkerID && a.RequestID == args.RequestID {
+					reply.Type = TaskType(phase)
+					reply.ID = i
+					reply.AttemptID = a.ID
+					if reply.Type == MapTask {
+						reply.File = c.files[i]
+					}
+					return nil
+				}
+			}
+		}
+	}
+	var tasks []task
 	if c.mapsDone < len(c.mapTasks) {
-		if id := pick(c.mapTasks); id >= 0 {
-			reply.Type = MapTask
-			reply.ID = id
-			reply.File = c.files[id]
-		}
-		// 2.3: nothing new to hand out, so maybe copy a slow map task
-		if reply.Type == WaitTask {
-			if id := pickSpeculative(c.mapTasks, time.Now()); id >= 0 {
-				reply.Type = MapTask
-				reply.ID = id
-				reply.File = c.files[id]
-			}
-		}
+		tasks = c.mapTasks
+		reply.Type = MapTask
+	} else if c.reducesDone < len(c.reduceTasks) {
+		tasks = c.reduceTasks
+		reply.Type = ReduceTask
+	} else {
+		reply.Type = ExitTask
 		return nil
 	}
-
-	if c.reducesDone < len(c.reduceTasks) {
-		if id := pick(c.reduceTasks); id >= 0 {
-			reply.Type = ReduceTask
-			reply.ID = id
-		}
-		// 2.3: nothing new to hand out, so maybe copy a slow reduce task
-		if reply.Type == WaitTask {
-			if id := pickSpeculative(c.reduceTasks, time.Now()); id >= 0 {
-				reply.Type = ReduceTask
-				reply.ID = id
-			}
-		}
+	// Both ordinary and speculative scheduling mutate the chosen task.
+	before := append([]task(nil), tasks...)
+	id := pick(tasks)
+	if id < 0 {
+		id = pickSpeculative(tasks, time.Now())
+	}
+	if id < 0 {
+		reply.Type = WaitTask
 		return nil
 	}
-
-	reply.Type = ExitTask
+	c.nextAttempt++
+	tasks[id].attempts = append(append([]attempt(nil), tasks[id].attempts...), attempt{c.nextAttempt, args.WorkerID, args.RequestID})
+	if err := c.saveState(); err != nil {
+		copy(tasks, before)
+		c.nextAttempt--
+		c.persistErr = err
+		return err
+	}
+	reply.ID = id
+	reply.AttemptID = c.nextAttempt
+	if reply.Type == MapTask {
+		reply.File = c.files[id]
+	}
 	return nil
 }
 
@@ -104,6 +135,9 @@ func (c *Coordinator) GetTask(args *GetTaskArgs, reply *GetTaskReply) error {
 func (c *Coordinator) ReportTask(args *ReportTaskArgs, reply *ReportTaskReply) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.persistErr != nil {
+		return c.persistErr
+	}
 
 	var tasks []task
 	var completedCount *int
@@ -121,12 +155,33 @@ func (c *Coordinator) ReportTask(args *ReportTaskArgs, reply *ReportTaskReply) e
 		return nil
 	}
 
-	if args.ID < 0 || args.ID >= len(tasks) || tasks[args.ID].state != inProgress {
+	if args.ID < 0 || args.ID >= len(tasks) {
 		return nil
 	}
-
-	tasks[args.ID].state = completed
+	t := &tasks[args.ID]
+	if t.state == completed {
+		return nil
+	}
+	valid := false
+	for _, a := range t.attempts {
+		if a.ID == args.AttemptID && a.WorkerID == args.WorkerID {
+			valid = true
+			break
+		}
+	}
+	if !valid || t.state != inProgress {
+		return nil
+	}
+	old := *t
+	t.state = completed
+	t.winner = args.AttemptID
 	(*completedCount)++
+	if err := c.saveState(); err != nil {
+		*t = old
+		(*completedCount)--
+		c.persistErr = err
+		return err
+	}
 	return nil
 }
 
@@ -172,6 +227,12 @@ func MakeCoordinator(files []string, nReduce int) *Coordinator {
 		reduceTasks: make([]task, nReduce),
 	}
 
+	if _, err := c.loadState(); err != nil {
+		log.Fatalf("load coordinator state: %v", err)
+	}
+	if err := c.saveState(); err != nil {
+		log.Fatalf("save coordinator state: %v", err)
+	}
 	c.server()
 	return &c
 }
