@@ -1,0 +1,104 @@
+name: ass3
+
+x-node: &node
+  image: ass3-node:local
+  build: .
+  stdin_open: true
+  tty: true
+  volumes:
+    - ./samples:/samples:ro
+  healthcheck:
+    test: ["CMD-SHELL", "nc -z -w 1 $$(hostname -i) 4170"]
+    interval: 2s
+    timeout: 2s
+    retries: 10
+
+services:
+  node1:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.11
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.11", "-p", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node2:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.12
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.12", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node3:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.13
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.13", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node4:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.14
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.14", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node5:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.15
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.15", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node6:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.16
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.16", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node7:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.17
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.17", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+
+  node8:
+    <<: *node
+    networks:
+      ring:
+        ipv4_address: 172.30.53.18
+    depends_on:
+      node1:
+        condition: service_healthy
+    command: ["-mode", "${PROTOCOL:-chord}", "-a", "172.30.53.18", "-p", "4170", "--ja", "172.30.53.11", "--jp", "4170", "--ts", "1000", "--tff", "300", "--tcp", "1000", "-r", "4", "-metrics"]
+  test:
+    profiles: ["test"]
+    build:
+      context: .
+      target: build
+    command: ["go", "test", "-count=1", "./..."]
+
+networks:
+  ring:
+    ipam:
+      config:
+        - subnet: 172.30.53.0/24
