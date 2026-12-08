@@ -1,18 +1,21 @@
 package chord
 
 import (
+	"bytes"
+	"errors"
 	"fmt"
+	"math/big"
 	"sync"
 )
 
-// Both protocols return the Chord successor as owner. Record measurements per
-// lookup so concurrent maintenance lookups do not alter a command's counters.
+// lookup counters
 type LookupStats struct {
 	Rounds    int
 	RPCs      int
-	RingSteps int // final neighbor walk in the hybrid
+	RingSteps int
 }
 
+// what every router must do
 type Router interface {
 	CreateTable()
 	Observe(NodeRef) error
@@ -21,15 +24,23 @@ type Router interface {
 	Table() []string
 }
 
+// chord node with finger table
 type Node struct {
 	*Ring
-	mu         sync.RWMutex      // protects fingers and nextFinger
-	fingers    [Bits + 1]NodeRef // 1..160
-	nextFinger int
+	mu      sync.RWMutex
+	fingers [Bits + 1]NodeRef
 }
 
-func NewNode(r *Ring) *Node { return &Node{Ring: r, nextFinger: 1} }
+// max hops for one lookup
+const maxSteps = 64
 
+// 2^160
+var ringSize = new(big.Int).Lsh(big.NewInt(1), Bits)
+
+// new chord node
+func NewNode(r *Ring) *Node { return &Node{Ring: r} }
+
+// all fingers point to self
 func (n *Node) CreateTable() {
 	n.mu.Lock()
 	defer n.mu.Unlock()
@@ -38,48 +49,226 @@ func (n *Node) CreateTable() {
 	}
 }
 
-func (n *Node) Observe(NodeRef) error { return nil } // FixFingers maintains this table.
-func (n *Node) Refresh() error        { return n.FixFingers() }
+func (n *Node) Observe(NodeRef) error { return nil }
 
+// periodic refresh
+func (n *Node) Refresh() error { return n.FixFingers() }
+
+// update finger table
 func (n *Node) FixFingers() error {
-	// TODO: advance nextFinger, compute FingerStart and FindOwner from self,
-	// then update that entry. Wrap back to entry 1.
-	return Todo("Chord.FixFingers")
+	var last NodeRef
+	for i := 1; i <= Bits; i++ {
+		start, err := FingerStart(n.Self.ID, i)
+		if err != nil {
+			return err
+		}
+		// reuse last answer if it still covers this start
+		if last.Address != "" && betweenRing(start, n.Self.ID, last.ID, true) {
+			n.setFinger(i, last)
+			continue
+		}
+		owner, _, err := n.FindOwner(start, n.Self)
+		if err != nil {
+			return err
+		}
+		n.setFinger(i, owner)
+		last = owner
+	}
+	return nil
 }
 
+// set one finger
+func (n *Node) setFinger(i int, node NodeRef) {
+	n.mu.Lock()
+	n.fingers[i] = node
+	n.mu.Unlock()
+}
+
+// (id + 2^(index-1)) mod 2^160
 func FingerStart(id ID, index int) (ID, error) {
-	// TODO: (id + 2^(index-1)) mod 2^160 for 1-based index.
-	return ID{}, Todo("Chord.FingerStart")
+	if index < 1 || index > Bits {
+		return ID{}, fmt.Errorf("finger index %d out of range", index)
+	}
+	sum := new(big.Int).SetBytes(id[:])
+	sum.Add(sum, new(big.Int).Lsh(big.NewInt(1), uint(index-1)))
+	sum.Mod(sum, ringSize)
+	var out ID
+	sum.FillBytes(out[:])
+	return out, nil
 }
 
+// is value inside (start, end) or (start, end] on the ring
 func Between(value, start, end ID, inclusiveEnd bool) (bool, error) {
-	// TODO: test the clockwise interval (start,end) or (start,end].
-	// Cover wraparound, equal endpoints and exact endpoint hits.
-	return false, Todo("Chord.Between")
+	// exactly on the end
+	if value == end {
+		return inclusiveEnd, nil
+	}
+	s := bytes.Compare(start[:], end[:])
+	vs := bytes.Compare(value[:], start[:])
+	ve := bytes.Compare(value[:], end[:])
+	if s < 0 {
+		// normal range
+		return vs > 0 && ve < 0, nil
+	}
+	// range wraps past zero
+	return vs > 0 || ve < 0, nil
 }
 
+// one lookup step answer
 type Step struct {
 	Found bool
 	Next  NodeRef
 }
 
+// best known node before key
 func (n *Node) ClosestPrecedingNode(key ID) (NodeRef, error) {
-	// TODO: scan fingers from 160 down to 1 using Between. Fall back to the successor.
-	return NodeRef{}, Todo("Chord.ClosestPrecedingNode")
+	return n.closestPreceding(key, n.Successors()), nil
 }
 
+// search fingers, then successor list
+func (n *Node) closestPreceding(key ID, succs []NodeRef) NodeRef {
+	n.mu.RLock()
+	// biggest jump first
+	for i := Bits; i >= 1; i-- {
+		f := n.fingers[i]
+		if f.Address != "" && f.Address != n.Self.Address && betweenRing(f.ID, n.Self.ID, key, false) {
+			n.mu.RUnlock()
+			return f
+		}
+	}
+	n.mu.RUnlock()
+
+	for i := len(succs) - 1; i >= 0; i-- {
+		s := succs[i]
+		if s.Address != "" && s.Address != n.Self.Address && betweenRing(s.ID, n.Self.ID, key, false) {
+			return s
+		}
+	}
+	// nothing better
+	return n.Self
+}
+
+// first successor
+func firstSuccessor(self NodeRef, succs []NodeRef) NodeRef {
+	if len(succs) == 0 || succs[0].Address == "" {
+		return self
+	}
+	return succs[0]
+}
+
+// one step: owner found, or next node to ask
 func (n *Node) FindSuccessor(key ID, out *Step) error {
-	// RPC Chord.FindSuccessor is ONE local step. Use Between to choose between
-	// a final successor and a forwarding hint from ClosestPrecedingNode.
-	return Todo("Chord.FindSuccessor")
+	succs := n.Successors()
+	succ := firstSuccessor(n.Self, succs)
+	// key is between me and my successor
+	if betweenRing(key, n.Self.ID, succ.ID, true) {
+		*out = Step{Found: true, Next: succ}
+		return nil
+	}
+	next := n.closestPreceding(key, succs)
+	// no closer node known
+	if next.Address == n.Self.Address {
+		*out = Step{Found: true, Next: succ}
+		return nil
+	}
+	*out = Step{Found: false, Next: next}
+	return nil
 }
 
+// full lookup: keep asking until owner found
 func (n *Node) FindOwner(key ID, start NodeRef) (NodeRef, LookupStats, error) {
-	// TODO: iterate Call(next.Address, "Chord.FindSuccessor", key, &step)
-	// until step.Found. Bound hops, detect loops and report failed lookups.
-	return NodeRef{}, LookupStats{}, Todo("Chord.FindOwner")
+	var stats LookupStats
+	current := start
+	var previous NodeRef
+	visited := map[string]bool{}
+	dead := map[string]bool{}
+
+	for stats.Rounds < maxSteps {
+		stats.Rounds++
+		var step Step
+		var err error
+		if current.Address == n.Self.Address {
+			// local, no network
+			err = n.FindSuccessor(key, &step)
+		} else {
+			stats.RPCs++
+			err = Call(current.Address, "Chord.FindSuccessor", key, &step)
+		}
+
+		if err != nil {
+			// node dead, go around it
+			dead[current.Address] = true
+			if previous.Address == "" {
+				return NodeRef{}, stats, fmt.Errorf("lookup failed at %s: %w", current.Address, err)
+			}
+			next, done, err := n.walk(key, previous, dead, &stats)
+			if err != nil || done {
+				return next, stats, err
+			}
+			current = next
+			continue
+		}
+
+		// owner found
+		if step.Found {
+			return step.Next, stats, nil
+		}
+		visited[current.Address] = true
+		previous = current
+		if dead[step.Next.Address] || visited[step.Next.Address] {
+			// bad hint, walk instead
+			next, done, err := n.walk(key, current, dead, &stats)
+			if err != nil || done {
+				return next, stats, err
+			}
+			current = next
+			continue
+		}
+		current = step.Next
+	}
+	return NodeRef{}, stats, errors.New("lookup took too many steps")
 }
 
+// one step along the ring, done if that node owns key
+func (n *Node) walk(key ID, from NodeRef, dead map[string]bool, stats *LookupStats) (NodeRef, bool, error) {
+	next, err := n.liveSuccessor(from, dead, stats)
+	if err != nil {
+		return NodeRef{}, false, err
+	}
+	stats.RingSteps++
+	return next, betweenRing(key, from.ID, next.ID, true), nil
+}
+
+// first live successor of a node
+func (n *Node) liveSuccessor(of NodeRef, dead map[string]bool, stats *LookupStats) (NodeRef, error) {
+	var nb Neighbors
+	if of.Address == n.Self.Address {
+		nb = n.Snapshot()
+	} else {
+		stats.RPCs++
+		if err := Call(of.Address, "Ring.Neighbors", Empty{}, &nb); err != nil {
+			return NodeRef{}, err
+		}
+	}
+	for _, s := range nb.Successors {
+		if s.Address == "" || dead[s.Address] {
+			continue
+		}
+		if s.Address != n.Self.Address && s.Address != of.Address {
+			// check it is alive
+			var tmp Neighbors
+			stats.RPCs++
+			if err := Call(s.Address, "Ring.Neighbors", Empty{}, &tmp); err != nil {
+				dead[s.Address] = true
+				continue
+			}
+		}
+		return s, nil
+	}
+	return NodeRef{}, errors.New("no live successor found")
+}
+
+// finger table for PrintState
 func (n *Node) Table() []string {
 	n.mu.RLock()
 	defer n.mu.RUnlock()
@@ -92,9 +281,10 @@ func (n *Node) Table() []string {
 	return rows
 }
 
-// Expose only single-step routing to peers.
+// rpc wrapper
 type RoutingRPC struct{ Node *Node }
 
+// rpc: one lookup step
 func (s *RoutingRPC) FindSuccessor(key ID, reply *Step) error {
 	return s.Node.FindSuccessor(key, reply)
 }
