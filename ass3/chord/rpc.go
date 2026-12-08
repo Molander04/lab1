@@ -49,6 +49,9 @@ func (s *Service) Put(file File, _ *Empty) error {
 	r.files[file.Name] = file.Contents
 	r.mu.Unlock()
 	// Bonus: call Replicate once primary and replica writes are distinguished.
+	// Replication is best effort: a primary write must succeed even if a
+	// successor is in the middle of joining or leaving.
+	_ = r.Replicate(file)
 	return nil
 }
 
@@ -56,10 +59,41 @@ func (s *Service) Get(name string, reply *File) error {
 	r := s.Ring
 	r.mu.RLock()
 	defer r.mu.RUnlock()
-	contents, ok := r.files[name]
-	if !ok {
-		return fmt.Errorf("file %q is missing", name)
+	if contents, ok := r.files[name]; ok {
+		*reply = File{name, contents}
+		return nil
 	}
-	*reply = File{name, contents}
+	if replica, ok := r.replicas[name]; ok {
+		*reply = replica.File
+		return nil
+	}
+	return fmt.Errorf("file %q is missing", name)
+}
+
+
+func (s *Service) PutReplica(replica Replica, _ *Empty) error {
+	r := s.Ring
+	if replica.Owner.Address == r.Self.Address {
+		return nil
+	}
+	r.mu.Lock()
+	r.replicas[replica.File.Name] = replica
+	r.mu.Unlock()
 	return nil
 }
+
+func (s *Service) GetReplica(name string, reply *File) error {
+	r := s.Ring
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if replica, ok := r.replicas[name]; ok {
+		*reply = replica.File
+		return nil
+	}
+	if contents, ok := r.files[name]; ok {
+		*reply = File{name, contents}
+		return nil
+	}
+	return fmt.Errorf("no replica of %q", name)
+}
+

@@ -80,7 +80,10 @@ func (a *app) command(line string, out io.Writer) error {
 		}
 		var file chord.File
 		if err := chord.Call(owner.Address, "Ring.Get", name, &file); err != nil {
+			file, err = a.ring.FindReplica(name)
+			if err != nil {
 			return err
+	}
 		}
 		fmt.Fprintln(out, owner)
 		fmt.Fprintln(out, file.Contents)
