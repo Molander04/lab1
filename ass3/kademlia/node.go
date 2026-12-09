@@ -236,7 +236,7 @@ func (n *Node) FindClosest(key chord.ID, start chord.NodeRef, stats *chord.Looku
 	}
 	// Self is a possible result only once it belongs to a ring. This stops a
 	// joining node from finding itself when it looks up its own ID.
-	if len(n.Snapshot().Successors) > 0 {
+	if key != n.Self.ID {
 		shortlist = append(shortlist, &candidate{peer: n.Self, queried: true})
 	}
 	add(start)
