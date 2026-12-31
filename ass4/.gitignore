@@ -1,0 +1,4 @@
+# compiled tests and logs from test.sh
+/.testlogs/
+*.test
+*-handin.tar.gz
